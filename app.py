@@ -9,6 +9,7 @@ from typing import Any
 import streamlit as st
 
 from intent_model import INTENT_RESPONSES, predict_intent, should_start_flow
+from nlp_parser import extract_fields_from_text
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -159,6 +160,7 @@ def append_message(role: str, content: str) -> None:
 
 
 def reset_conversation() -> None:
+    reset_request_state()
     st.session_state.messages = [
         {
             "role": "assistant",
@@ -169,6 +171,9 @@ def reset_conversation() -> None:
             ),
         }
     ]
+
+
+def reset_request_state() -> None:
     st.session_state.draft = deepcopy(DEFAULT_DRAFT)
     st.session_state.current_field = None
     st.session_state.started = False
@@ -302,6 +307,21 @@ def save_current_draft() -> None:
     st.session_state.last_saved_key = draft_key
 
 
+def merge_extracted_fields(user_input: str) -> dict[str, Any]:
+    extracted = extract_fields_from_text(user_input, st.session_state.draft)
+    applied: dict[str, Any] = {}
+    for field_name, value in extracted.items():
+        if value in (None, ""):
+            continue
+        current_value = st.session_state.draft.get(field_name)
+        if current_value in (None, "", "Sin informacion adicional") or field_name == st.session_state.current_field:
+            st.session_state.draft[field_name] = value
+            applied[field_name] = value
+    if applied:
+        save_current_draft()
+    return applied
+
+
 def format_bool(value: bool | None) -> str:
     if value is True:
         return "Si"
@@ -310,38 +330,114 @@ def format_bool(value: bool | None) -> str:
     return "Pendiente"
 
 
+def render_value(value: Any) -> str:
+    if value is True:
+        return "Si"
+    if value is False:
+        return "No"
+    if value in (None, ""):
+        return "Pendiente"
+    return str(value)
+
+
+def format_extracted_fields(extracted: dict[str, Any]) -> str | None:
+    if not extracted:
+        return None
+    lines = ["Identifique esta informacion en tu mensaje:"]
+    for field_name, value in extracted.items():
+        label = FIELD_CONFIG.get(field_name, {}).get("label", field_name)
+        error = validate_field(field_name, st.session_state.draft)
+        rendered = render_value(value)
+        if error:
+            lines.append(f"- {label}: {rendered} (requiere correccion)")
+        else:
+            lines.append(f"- {label}: {rendered}")
+    return "\n".join(lines)
+
+
+def format_detected_issues() -> str | None:
+    errors = validation_errors(st.session_state.draft)
+    if not errors:
+        return None
+    return "Encontre algunos puntos por corregir antes de continuar:\n- " + "\n- ".join(errors)
+
+
+def fatal_validation_errors(draft: dict[str, Any]) -> list[str]:
+    fatal_errors: list[str] = []
+    approval_error = validate_field("approval_confirmed", draft)
+    vacancies_error = validate_field("vacancies", draft) if draft.get("vacancies") is not None else None
+    if approval_error:
+        fatal_errors.append(approval_error)
+    if vacancies_error:
+        fatal_errors.append(vacancies_error)
+    return fatal_errors
+
+
+def reject_current_request(errors: list[str]) -> None:
+    st.session_state.draft["status"] = "rejected"
+    save_current_draft()
+    append_message(
+        "assistant",
+        "La solicitud fue rechazada por un error fatal y debe iniciarse nuevamente desde cero:\n- "
+        + "\n- ".join(errors),
+    )
+    reset_request_state()
+    append_message(
+        "assistant",
+        "Cuando quieras intentarlo de nuevo, escribe una nueva solicitud de contratacion con la informacion corregida.",
+    )
+
+
 def draft_summary(draft: dict[str, Any]) -> str:
     return "\n".join(
         [
             "Resumen de solicitud:",
-            f"- Hiring manager: {draft.get('manager_name') or 'Pendiente'}",
+            f"- Hiring manager: {render_value(draft.get('manager_name'))}",
             f"- Aprobacion previa: {format_bool(draft.get('approval_confirmed'))}",
-            f"- Tipo de solicitud: {draft.get('request_type') or 'Pendiente'}",
+            f"- Tipo de solicitud: {render_value(draft.get('request_type'))}",
             f"- Referencia de posicion: {draft.get('reference_position') or 'No aplica'}",
-            f"- Vacantes: {draft.get('vacancies') or 'Pendiente'}",
-            f"- Ubicacion: {draft.get('work_location') or 'Pendiente'}",
-            f"- Centro de costos: {draft.get('cost_center') or 'Pendiente'}",
-            f"- Titulo del puesto: {draft.get('job_title') or 'Pendiente'}",
+            f"- Vacantes: {render_value(draft.get('vacancies'))}",
+            f"- Ubicacion: {render_value(draft.get('work_location'))}",
+            f"- Centro de costos: {render_value(draft.get('cost_center'))}",
+            f"- Titulo del puesto: {render_value(draft.get('job_title'))}",
             f"- Reubicacion: {format_bool(draft.get('relocation_approved'))}",
-            f"- Publicacion: {draft.get('posting_scope') or 'Pendiente'}",
-            f"- Equipo de computo: {draft.get('computer_type') or 'Pendiente'}",
+            f"- Publicacion: {render_value(draft.get('posting_scope'))}",
+            f"- Equipo de computo: {render_value(draft.get('computer_type'))}",
             f"- Informacion adicional: {draft.get('additional_info') or 'Sin registrar'}",
             f"- Estado: {draft.get('status')}",
         ]
     )
 
 
-def start_request_flow() -> None:
+def start_request_flow(initial_text: str | None = None) -> None:
     st.session_state.started = True
-    st.session_state.current_field = "manager_name"
     append_message(
         "assistant",
         "Perfecto. Vamos a levantar tu solicitud de contratacion paso a paso.",
     )
-    append_message("assistant", FIELD_CONFIG["manager_name"]["question"])
+    extracted = merge_extracted_fields(initial_text or "") if initial_text else {}
+    extracted_summary = format_extracted_fields(extracted)
+    if extracted_summary:
+        append_message("assistant", extracted_summary)
+    fatal_errors = fatal_validation_errors(st.session_state.draft)
+    if fatal_errors:
+        reject_current_request(fatal_errors)
+        return
+    detected_issues = format_detected_issues()
+    if detected_issues:
+        append_message("assistant", detected_issues)
+    st.session_state.current_field = next_pending_field(st.session_state.draft)
+    if st.session_state.current_field:
+        append_message("assistant", FIELD_CONFIG[st.session_state.current_field]["question"])
+    else:
+        handle_completed_flow()
 
 
 def handle_completed_flow() -> None:
+    fatal_errors = fatal_validation_errors(st.session_state.draft)
+    if fatal_errors:
+        reject_current_request(fatal_errors)
+        return
     errors = validation_errors(st.session_state.draft)
     if errors:
         st.session_state.draft["status"] = "needs_correction"
@@ -371,6 +467,32 @@ def handle_completed_flow() -> None:
 
 def handle_field_response(user_input: str) -> None:
     field_name = st.session_state.current_field
+    extracted = merge_extracted_fields(user_input)
+    extracted_summary = format_extracted_fields(extracted)
+    if extracted_summary:
+        append_message("assistant", extracted_summary)
+        fatal_errors = fatal_validation_errors(st.session_state.draft)
+        if fatal_errors:
+            reject_current_request(fatal_errors)
+            return
+        detected_issues = format_detected_issues()
+        if detected_issues:
+            append_message("assistant", detected_issues)
+
+    if field_name and st.session_state.draft.get(field_name) not in (None, ""):
+        field_error = validate_field(field_name, st.session_state.draft)
+        if field_error:
+            append_message("assistant", field_error)
+            append_message("assistant", FIELD_CONFIG[field_name]["question"])
+            return
+        next_field = next_pending_field(st.session_state.draft)
+        if next_field:
+            st.session_state.current_field = next_field
+            append_message("assistant", FIELD_CONFIG[next_field]["question"])
+            return
+        handle_completed_flow()
+        return
+
     parsed_value = parse_field(field_name, user_input)
 
     if parsed_value is None and is_required(field_name, st.session_state.draft):
@@ -386,6 +508,10 @@ def handle_field_response(user_input: str) -> None:
 
     field_error = validate_field(field_name, st.session_state.draft)
     if field_error:
+        fatal_errors = fatal_validation_errors(st.session_state.draft)
+        if fatal_errors:
+            reject_current_request(fatal_errors)
+            return
         append_message("assistant", field_error)
         append_message("assistant", FIELD_CONFIG[field_name]["question"])
         return
@@ -489,7 +615,7 @@ def main() -> None:
         prediction = predict_intent(user_input)
         st.session_state.last_intent = prediction.intent
         if should_start_flow(prediction):
-            start_request_flow()
+            start_request_flow(user_input)
         elif prediction.intent in INTENT_RESPONSES:
             append_message("assistant", INTENT_RESPONSES[prediction.intent])
         else:

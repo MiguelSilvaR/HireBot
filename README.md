@@ -5,6 +5,7 @@ Aplicacion en Python para gestionar solicitudes de contratacion mediante una exp
 ## Funcionalidades
 
 - Inicia una solicitud de contratacion mediante chat.
+- Puede leer un solo parrafo con varios datos y completar automaticamente los campos detectados.
 - Detecta y solicita automaticamente informacion faltante.
 - Valida la informacion capturada antes de marcar la solicitud como lista.
 - Clasifica intenciones con un modelo de machine learning entrenado localmente.

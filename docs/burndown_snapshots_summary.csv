@@ -1,0 +1,5 @@
+snapshot,date,remaining_hours,projection_end
+planning,2026-06-01,60.00,0.00
+update_2026_06_09,2026-06-09,37.00,9.00
+update_2026_06_10,2026-06-10,23.00,9.00
+update_2026_06_11,2026-06-11,11.00,9.00
